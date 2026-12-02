@@ -1,4 +1,5 @@
 import os
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -191,21 +192,41 @@ def load_data(region, product):
     return tariff, forecast, preds_all, scorecard
 
 
-@st.cache_data(ttl=1800)
-def fetch_live_tariff(region, product):
+@st.cache_data(ttl=1800, show_spinner=False)
+def _fetch_live_tariff_cached(region, product):
     """Pull the most recent published rates straight from the source so the live/published line
     and the current/next prices are always current — the slim deploy DB only carries a short
-    recent window. Public endpoint, no key needed."""
+    recent window. Public endpoint, no key needed.
+
+    Raises when the source can't be reached: st.cache_data does not cache an exception, so a
+    failed fetch is retried on the next run instead of blanking the live prices for 30 minutes.
+    """
     period_from = (datetime.now(timezone.utc) - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    try:
-        rows = fetch_agile_rates(region, product, period_from=period_from)
-    except Exception:
-        return pd.DataFrame(columns=["valid_from", "value_inc_vat"])
+    last_err = None
+    for attempt in range(3):
+        try:
+            rows = fetch_agile_rates(region, product, period_from=period_from)
+            break
+        except Exception as e:  # timeout, connection error, 429/5xx from the API
+            last_err = e
+            if attempt < 2:
+                time.sleep(1.5 * (attempt + 1))
+    else:
+        status = getattr(getattr(last_err, "response", None), "status_code", None)
+        raise RuntimeError(f"HTTP {status}" if status else type(last_err).__name__)
     if not rows:
-        return pd.DataFrame(columns=["valid_from", "value_inc_vat"])
+        raise RuntimeError("the API returned no rates for the last two days")
     df = pd.DataFrame(rows)[["valid_from", "value_inc_vat"]]
     df["valid_from"] = pd.to_datetime(df["valid_from"], utc=True)
     return df.sort_values("valid_from").reset_index(drop=True)
+
+
+def fetch_live_tariff(region, product):
+    """Live rates and, if they couldn't be fetched, the reason (else None)."""
+    try:
+        return _fetch_live_tariff_cached(region, product), None
+    except Exception as e:
+        return pd.DataFrame(columns=["valid_from", "value_inc_vat"]), str(e)
 
 
 def to_local(series):
@@ -224,7 +245,13 @@ tariff, forecast, preds_all, scorecard = load_data(region, product)
 
 # Merge live published rates over the slim-DB snapshot so the published line + Now/Next are
 # always current, regardless of when the deploy database was last rebuilt.
-live = fetch_live_tariff(region, product)
+live, live_err = fetch_live_tariff(region, product)
+if live_err:
+    st.warning(
+        "Live prices couldn't be fetched from the tariff source just now, so this shows the "
+        f"last stored prices. It will retry on the next refresh. ({live_err})",
+        icon="📡",
+    )
 if not live.empty:
     tariff = (
         pd.concat([tariff, live], ignore_index=True)
