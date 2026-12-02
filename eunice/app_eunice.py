@@ -25,13 +25,12 @@ except (FileNotFoundError, Exception):
 # (a normal git file, rebuilt + committed daily by the Action) is. Falls back to the full DB
 # locally. Must run before importing config/db so config.DB_PATH picks it up.
 _lite_db = Path(__file__).resolve().parent / "data_lite.sqlite"
-# RenewaBlox-Public-Apps: fetch the latest data_lite.sqlite from Eunice-Platform when the
-# EUNICE_DATA_TOKEN secret is set (see data_source.py); otherwise serve the committed snapshot.
+# RenewaBlox-Public-Apps: serve a working copy that data_source.py keeps current from
+# Eunice-Platform when the EUNICE_DATA_TOKEN secret is set, seeded from the committed snapshot.
 import data_source
 
-data_source.refresh(_lite_db)
 if _lite_db.exists():
-    os.environ["EUNICE_DB_PATH"] = str(_lite_db)
+    os.environ["EUNICE_DB_PATH"] = str(data_source.prepare(_lite_db))
 
 from config import ALL_REGIONS, DEFAULT_PRODUCT, PRODUCTS, REGION, REGION_NAMES
 from db import conn
@@ -276,6 +275,19 @@ else:
     latest_model = ""
     preds = pd.DataFrame()
 forward = preds[preds["generated_at"] == preds["generated_at"].max()] if not preds.empty else pd.DataFrame()
+
+# Say so when the forecast is out of date (the database couldn't be refreshed), rather than
+# leaving the chart without a prediction line and no explanation.
+_latest_run = preds_all["generated_at"].max() if not preds_all.empty else None
+if _latest_run is None or pd.Timestamp.now(tz="UTC") - _latest_run > pd.Timedelta(hours=36):
+    _why = data_source.last_error()
+    st.warning(
+        "The forecast is out of date"
+        + (f": the latest model run is {fmt_local(_latest_run)}" if _latest_run is not None else "")
+        + ", so days 2–7 may be missing. Live prices are unaffected."
+        + (f" ({_why})" if _why else ""),
+        icon="⏳",
+    )
 
 now = pd.Timestamp.now(tz="UTC")
 horizon_end = now + pd.Timedelta(days=7)

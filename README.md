@@ -403,8 +403,10 @@ stays current only if the app is given a token: set `EUNICE_DATA_TOKEN` in the a
 Streamlit secrets to a fine-grained GitHub token with read-only **Contents** access to
 RenewaBlox/Eunice-Platform, and `data_source.py` downloads the latest
 `data_lite.sqlite` from that repository at most every 30 minutes and swaps it in
-(falling back to the database on disk if the download fails). Without the token the
-app serves the snapshot and its own staleness notice says so. Live prices for day 1
+into a working copy in the system temp directory (seeded from the committed snapshot,
+and kept across redeploys, which restore the snapshot in the checkout). If the download
+fails, or there is no token, the app serves what it has, and when the latest model run
+is more than 36 hours old the page says the forecast is out of date and why. Live prices for day 1
 come from the public Octopus API either way.
 
 Deploy it on Streamlit Community Cloud from this repository with main file
